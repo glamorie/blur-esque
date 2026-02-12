@@ -212,3 +212,74 @@ int wWinMain(HINSTANCE a, HINSTANCE b, LPWSTR c, int d)
 
   return (int)Msg.wParam;
 };
+
+typedef struct wallpaper_watcher wallpaper_watcher;
+struct wallpaper_watcher
+{
+  CRITICAL_SECTION CriticalSection;
+  u32 Stop;
+  HWND Listener;
+  DWORD PollTime;
+  HANDLE Thread;
+};
+
+DWORD WINAPI
+WallpaperWatcherThread(void* User)
+{
+  wallpaper_watcher* Watcher = User;
+
+  WCHAR Paths[2][MAX_PATH];
+  usize Index = 0;
+  SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, Paths[Index++], 0);
+
+  SetThreadDescription(GetCurrentThread(), L"WallpaperWatcherThread");
+  while (1)
+  {
+    EnterCriticalSection(&Watcher->CriticalSection);
+    u32 Stop = Watcher->Stop;
+    LeaveCriticalSection(&Watcher->CriticalSection);
+    if (Stop) break;
+
+    Sleep(Watcher->PollTime);
+
+    SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, Paths[Index], 0);
+
+    if (wcscmp(Paths[Index], Paths[(Index + 1) % 2]) != 0)
+    {
+      PostMessageW(Watcher->Listener, WM_WALLPAPER_CHANGED, 0, 0);
+    };
+
+    Index = (Index + 1) % 2;
+  };
+  return 0;
+};
+
+wallpaper_watcher*
+WallpaperWatcherMake(HWND Listener, DWORD PollTime)
+{
+  wallpaper_watcher* Watcher = calloc(1, sizeof(*Watcher));
+
+  if (Watcher)
+  {
+    Watcher->Listener = Listener;
+    Watcher->PollTime = PollTime ? PollTime : 500;
+    InitializeCriticalSection(&Watcher->CriticalSection);
+    Watcher->Thread = CreateThread(NULL, 0, WallpaperWatcherThread, Watcher, 0, 0);
+  };
+  return Watcher;
+};
+
+void
+WallpaperWatcherTake(wallpaper_watcher* Watcher)
+{
+  if (Watcher)
+  {
+    EnterCriticalSection(&Watcher->CriticalSection);
+    Watcher->Stop = 1;
+    LeaveCriticalSection(&Watcher->CriticalSection);
+    WaitForSingleObject(Watcher->Thread, INFINITE);
+    CloseHandle(Watcher->Thread);
+    DeleteCriticalSection(&Watcher->CriticalSection);
+    free(Watcher);
+  };
+};
