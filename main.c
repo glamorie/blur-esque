@@ -1120,3 +1120,133 @@ PaintPresent(paint Paint, HDC Hdc)
   BitBlt(Hdc, 0, 0, Paint.Output.Image.Width, Paint.Output.Image.Height, Paint.Hdc, 0, 0, SRCCOPY);
   SelectBitmap(Paint.Hdc, NULL);
 };
+
+
+typedef void
+async_function(void* User);
+
+#define ASYNC_DEF(Name) \
+void Name(void* User)
+
+typedef struct async_runner async_runner;
+struct async_runner
+{
+  CRITICAL_SECTION CriticalSection;
+  HANDLE WaitForWork;
+  HANDLE WorkDone;
+  HANDLE Thread;
+  async_function* Function;
+  void* User;
+
+  HWND Window;
+  WPARAM Wparam;
+  UINT Message;
+  u32 Stop;
+};
+
+static DWORD CALLBACK
+AsyncRunnerThreadProc(void* User)
+{
+  async_runner* Runner = User;
+
+  while (1)
+  {
+    WaitForSingleObject(Runner->WaitForWork, INFINITE);
+    EnterCriticalSection(&Runner->CriticalSection);
+    u32 Stop = Runner->Stop;
+    LeaveCriticalSection(&Runner->CriticalSection);
+    if (Stop) break;
+
+    Runner->Function(Runner->User);
+    SetEvent(Runner->WorkDone);
+    ResetEvent(Runner->WaitForWork);
+
+    EnterCriticalSection(&Runner->CriticalSection);
+    if (Runner->Message)  PostMessageW(Runner->Window, Runner->Message, Runner->Wparam, (LPARAM)Runner);
+    LeaveCriticalSection(&Runner->CriticalSection);
+  };
+  return 0;
+};
+
+async_runner*
+AsyncRunnerMake(void)
+{
+  async_runner* Runner = calloc(1, sizeof(*Runner));
+
+  if (Runner)
+  {
+    Runner->WaitForWork = CreateEventA(0, TRUE, FALSE, 0);
+    Runner->WorkDone = CreateEventA(0, FALSE, TRUE, 0);
+    InitializeCriticalSection(&Runner->CriticalSection);
+    Runner->Thread = CreateThread(0, 0, AsyncRunnerThreadProc, Runner, 0, 0);
+  };
+  return Runner;
+};
+
+void
+AsyncRunnerTake(async_runner* Runner)
+{
+  if (Runner)
+  {
+    WaitForSingleObject(Runner->WorkDone, INFINITE);
+    EnterCriticalSection(&Runner->CriticalSection);
+    Runner->Stop = 1;
+    SetEvent(Runner->WaitForWork);
+    LeaveCriticalSection(&Runner->CriticalSection);
+    WaitForSingleObject(Runner->Thread, INFINITE);
+    CloseHandle(Runner->Thread);
+    CloseHandle(Runner->WaitForWork);
+    CloseHandle(Runner->WorkDone);
+    DeleteCriticalSection(&Runner->CriticalSection);
+    free(Runner);
+  };
+};
+
+u32
+AsyncRunnerIsRunning(async_runner* Runner)
+{
+  u32 Running = 0;
+  if (Runner)
+  {
+    Running = WaitForSingleObject(Runner->WaitForWork, 0) == WAIT_OBJECT_0;
+  };
+  return Running;
+};
+
+void
+AsyncRunnerAwait(async_runner* Runner)
+{
+  if (AsyncRunnerIsRunning(Runner))
+  {
+    WaitForSingleObject(Runner->WorkDone, INFINITE);
+    ResetEvent(Runner->WorkDone);
+  };
+};
+
+void
+AsyncRunnerRun(async_runner* Runner, async_function* Function, void* User)
+{
+  if (Runner)
+  {
+    WaitForSingleObject(Runner->WorkDone, INFINITE);
+    ResetEvent(Runner->WorkDone);
+    EnterCriticalSection(&Runner->CriticalSection);
+    Runner->Function = Function;
+    Runner->User = User;
+    SetEvent(Runner->WaitForWork);
+    LeaveCriticalSection(&Runner->CriticalSection);
+  };
+};
+
+void
+AsyncRunnerBindWindow(async_runner* Runner, HWND Hwnd, UINT Message, WPARAM Wparam)
+{
+  if (Runner)
+  {
+    EnterCriticalSection(&Runner->CriticalSection);
+    Runner->Message = Message;
+    Runner->Wparam = Wparam;
+    Runner->Window = Hwnd;
+    LeaveCriticalSection(&Runner->CriticalSection);
+  };
+};
