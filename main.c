@@ -3,6 +3,8 @@
 #include <dwmapi.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <math.h>
+#include "deps/stb_image.h"
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -296,7 +298,7 @@ struct p4_worker
 typedef void
 p4_function(usize i, void* User);
 
-#define p4_PROC(Name) \
+#define PARALLEL_FOR_PROC(Name) \
 void Name(usize i, void* User)
 
 struct p4
@@ -431,4 +433,478 @@ ParallelFor(p4* P4, usize Count, p4_function* Function, void* User)
 
     WaitForSingleObject(P4->WorkDone, INFINITE);
   };
+};
+
+
+typedef struct color color;
+struct color
+{
+  u8 r, g, b, a;
+};
+
+#define rgba(r, g, b, a) ((color){(r), (g), (b), (a) * 255})
+#define rgb(r, g, b) rgba(r, g, b)
+
+inline color
+ColorUnpack(u32 c)
+{
+  color cc = {
+    ((u8)(c >> 16)),
+    ((u8)(c >> 8 )),
+    ((u8)(c >> 0)),
+    ((u8)(c >> 24)),
+  };
+  return cc;
+};
+
+inline u32
+ColorPack(color c)
+{
+  return (
+    ((u32)(u8)(c.r) << 16) |
+    ((u32)(u8)(c.g) << 8 ) |
+    ((u32)(u8)(c.b) << 0)  |
+    ((u32)(u8)(c.a) << 24) 
+  );
+};
+
+inline color
+ColorBlend(color a, color b, float t)
+{
+  color c = 
+  {
+    (u8)((float)a.r + (float)(b.r - a.r) * t),
+    (u8)((float)a.g + (float)(b.g - a.g) * t),
+    (u8)((float)a.b + (float)(b.b - a.b) * t),
+    (u8)((float)a.a + (float)(b.a - a.a) * t),
+  };
+  return c;
+};
+
+inline color
+ColorTint(color a, color b)
+{
+  color c = 
+  {
+    (u8)((float)a.r * (float)b.r / 255.f),
+    (u8)((float)a.g * (float)b.g / 255.f),
+    (u8)((float)a.b * (float)b.b / 255.f),
+    (u8)((float)a.a * (float)b.a / 255.f),
+  };
+  return c;
+};
+
+typedef struct image_sample image_sample;
+struct image_sample
+{
+  color Color;
+  float x, y; // 0-1 position
+};
+
+typedef struct image_kernel image_kernel;
+struct image_kernel
+{
+  image_sample* Value;
+  u32 Columns, Rows;
+};
+
+inline i32
+Mini32(i32 x, i32 y)
+{
+  return x < y ? x : y;
+};
+
+inline i32
+Maxi32(i32 x, i32 y)
+{
+  return y < x ? x : y;
+};
+
+inline i32
+Clampi32(i32 v, i32 x, i32 y)
+{
+  return v < x ? x : y < v ? y : v;
+};
+
+image_kernel
+ImageKernelMake(u32 Columns, u32 Rows)
+{
+  image_kernel Kernel = {0};
+  Kernel.Value = (image_sample*)malloc(sizeof(image_sample) * Columns * Rows);
+  
+  if (Kernel.Value)
+  {
+    Kernel.Columns = Columns;
+    Kernel.Rows = Rows;
+  };
+  return Kernel;
+};
+
+void
+ImageKernelTake(image_kernel Kernel)
+{
+  if (Kernel.Value) free(Kernel.Value);
+};
+
+typedef struct image image;
+struct image
+{
+  u32* Pixels;
+  i32 Width, Height;
+};
+
+image
+ImageMake(i32 Width, i32 Height)
+{
+  image Image = {0};
+  Image.Pixels = (u32*)malloc(sizeof(u32) * Width * Height);
+  if (Image.Pixels)
+  {
+    Image.Width = Width;
+    Image.Height = Height;
+  };
+  return Image;
+};
+
+void
+ImageTake(image Image)
+{
+  if (Image.Pixels) free(Image.Pixels);
+};
+
+void
+SampleImageSync(image Image, image_kernel Kernel)
+{
+  if (Kernel.Value && Image.Pixels)
+  {
+    i32 TileWidth = Image.Width / Kernel.Columns;
+    i32 TileHeight = Image.Height / Kernel.Rows;
+    usize NumberOfSamples = Kernel.Columns * Kernel.Rows;
+    
+    for (usize i = 0; i < NumberOfSamples; i++)
+    {
+      u32 c = i % Kernel.Columns;
+      u32 r = i / Kernel.Columns;
+      
+      i32 x = Clampi32(c * TileWidth + TileWidth / 2, 0, Image.Width);
+      i32 y = Clampi32(r * TileHeight + TileHeight / 2, 0, Image.Height);
+      
+      image_sample* Sample = Kernel.Value + i;
+      Sample->Color = ColorUnpack(Image.Pixels[x + y * Image.Width]);
+      Sample->x = (float)x / (float)Image.Width;
+      Sample->y = (float)y / (float)Image.Height;
+    };
+  };
+};
+
+typedef struct _sample_image_args _sample_image_args;
+struct _sample_image_args
+{
+  image_kernel Kernel;
+  image Image;
+};
+
+PARALLEL_FOR_PROC(_SampleImageProc)
+{
+  _sample_image_args* Args = User;
+  image_kernel Kernel = Args->Kernel;
+  image Image = Args->Image;
+  
+  u32 c = i % Kernel.Columns;
+  u32 r = i / Kernel.Columns;
+  i32 TileWidth = Image.Width / Kernel.Columns;
+  i32 TileHeight = Image.Height / Kernel.Rows;
+  
+  i32 x = Clampi32(c * TileWidth + TileWidth / 2, 0, Image.Width);
+  i32 y = Clampi32(r * TileHeight + TileHeight / 2, 0, Image.Height);
+  
+  image_sample* Sample = Kernel.Value + i;
+  Sample->Color = ColorUnpack(Image.Pixels[x + y * Image.Width]);
+  Sample->x = (float)x / (float)Image.Width;
+  Sample->y = (float)y / (float)Image.Height;
+};
+
+void
+SamplesFromImageParallel(p4* P4, image Image, image_kernel Kernel)
+{
+  if (P4 && Kernel.Value && Image.Pixels)
+  {
+    usize NumberOfSamples = Kernel.Columns * Kernel.Rows;
+    _sample_image_args Args = 
+    {
+      .Image = Image,
+      .Kernel = Kernel
+    };
+    ParallelFor(P4, NumberOfSamples, _SampleImageProc, &Args);
+  };
+};
+
+void
+ImageFromKernelSync(image Image, image_kernel Kernel)
+{
+  if (Kernel.Value && Image.Pixels)
+  {
+    i32 TileWidth = Image.Width / Kernel.Columns;
+    i32 TileHeight = Image.Height / Kernel.Rows;
+    const i32 SampleRadius = 2;
+    
+    for (i32 y = 0; y < Image.Height; y++)
+    {
+      for (i32 x = 0; x < Image.Width; x++)
+      {
+        float or = 0, og = 0, ob = 0, oa = 0;
+        float w = 0;
+        
+        i32 LocalCol = x / TileWidth;
+        i32 LocalRow = y / TileHeight;
+        
+        i32 Left = Clampi32(LocalCol - SampleRadius, 0, Kernel.Columns);
+        i32 Right = Clampi32(LocalCol + SampleRadius + 1, 0, Kernel.Rows);
+        i32 Top = Clampi32(LocalRow - SampleRadius, 0, Kernel.Rows);
+        i32 Bottom = Clampi32(LocalRow + SampleRadius + 1, 0, Kernel.Rows);
+        
+        for (i32 r = Top; r < Bottom; r++)
+        {
+          for (i32 c = Left; c < Right; c++)
+          {
+            image_sample* Sample = Kernel.Value + (c + r * Kernel.Columns);
+            float sx = Sample->x * Image.Width;
+            float sy = Sample->y * Image.Height;
+            float dx = (sx - x) / (float)TileWidth;
+            float dy = (sy - x) / (float)TileHeight;
+            float k = expf(-(dx * dx + dy * dy));
+            
+            or += ((float)Sample->Color.r / 255.f * k);
+            og += ((float)Sample->Color.g / 255.f * k);
+            ob += ((float)Sample->Color.b / 255.f * k);
+            oa += ((float)Sample->Color.a / 255.f * k);
+            w += k;
+          };
+        };
+        
+        or /= w;
+        og /= w;
+        ob /= w;
+        oa /= w;
+        color Out = {(u8)(or * 255.f), (u8)(og * 255.f), (u8)(ob * 255.f), (u8)(ob * 255.f)};
+        
+        Image.Pixels[x + y * Image.Width] = ColorPack(Out);
+      };
+    };
+  };
+};
+
+typedef struct _image_from_kernel_args _image_from_kernel_args;
+struct _image_from_kernel_args
+{
+  image Image;
+  image_kernel Kernel;
+  i32 Radius;
+};
+
+PARALLEL_FOR_PROC(_ImageFromKernelProc)
+{
+  _image_from_kernel_args* Args = User;
+  image Image = Args->Image;
+  image_kernel Kernel = Args->Kernel;
+  i32 SampleRadius = Args->Radius;
+  
+  i32 x = i % Image.Width;
+  i32 y = i / Image.Width;
+  i32 TileWidth = Image.Width / Kernel.Columns;
+  i32 TileHeight = Image.Height / Kernel.Rows;
+  
+  float or = 0, og = 0, ob = 0, oa = 0;
+  float w = 0;
+  
+  i32 LocalCol = x / TileWidth;
+  i32 LocalRow = y / TileHeight;
+  
+  i32 Left = Clampi32(LocalCol - SampleRadius, 0, Kernel.Columns);
+  i32 Right = Clampi32(LocalCol + SampleRadius + 1, 0, Kernel.Rows);
+  i32 Top = Clampi32(LocalRow - SampleRadius, 0, Kernel.Rows);
+  i32 Bottom = Clampi32(LocalRow + SampleRadius + 1, 0, Kernel.Rows);
+  
+  for (i32 r = Top; r < Bottom; r++)
+  {
+    for (i32 c = Left; c < Right; c++)
+    {
+      image_sample* Sample = Kernel.Value + (c + r * Kernel.Columns);
+      float sx = Sample->x * Image.Width;
+      float sy = Sample->y * Image.Height;
+      float dx = (sx - x) / (float)TileWidth;
+      float dy = (sy - x) / (float)TileHeight;
+      float k = expf(-(dx * dx + dy * dy));
+      
+      or += ((float)Sample->Color.r / 255.f * k);
+      og += ((float)Sample->Color.g / 255.f * k);
+      ob += ((float)Sample->Color.b / 255.f * k);
+      oa += ((float)Sample->Color.a / 255.f * k);
+      w += k;
+    };
+  };
+  
+  or /= w;
+  og /= w;
+  ob /= w;
+  oa /= w;
+  color Out = {(u8)(or * 255.f), (u8)(og * 255.f), (u8)(ob * 255.f), (u8)(ob * 255.f)};
+  
+  Image.Pixels[i] = ColorPack(Out);
+};
+
+void
+ImageFromKernelParallel(p4* P4, image Image, image_kernel Kernel)
+{
+  if (P4 && Image.Pixels && Kernel.Value)
+  {
+    const i32 SampleRadius = 2; // Could be an argument
+    _image_from_kernel_args Args = 
+    {
+      .Image = Image,
+      .Kernel = Kernel,
+      .Radius = SampleRadius
+    };
+    ParallelFor(P4, Image.Width * Image.Height, _ImageFromKernelProc, &Args);
+  };
+};
+
+void
+ImageBlendSync(image A, image B, image C, float t)
+{
+  if (A.Pixels && B.Pixels && C.Pixels)
+  {
+    for (i32 y = 0; y < C.Height; y++)
+    {
+      for (i32 x = 0; x < C.Width; x++)
+      {
+        i32 xa = Clampi32(x, 0, A.Width);
+        i32 ya = Clampi32(y, 0, A.Height);
+        i32 xb = Clampi32(x, 0, B.Width);
+        i32 yb = Clampi32(y, 0, B.Height);
+        color ca = ColorUnpack(A.Pixels[xa + ya * A.Width]);
+        color cb = ColorUnpack(B.Pixels[xb + yb * B.Height]);
+        C.Pixels[x + y * C.Width] = ColorPack(ColorBlend(ca, cb, t));
+      };
+    };
+  };
+};
+
+typedef struct _image_blend_args _image_blend_args;
+struct _image_blend_args
+{
+  image A, B, C;
+  float t;
+};
+
+PARALLEL_FOR_PROC(_ImageBlendProc)
+{
+  _image_blend_args* Args = User;
+  image A = Args->A, B = Args->B, C = Args->C;
+  float t = Args->t;
+
+  i32 x = i % C.Width;
+  i32 y = i / C.Width;
+
+  i32 xa = Clampi32(x, 0, A.Width);
+  i32 ya = Clampi32(y, 0, A.Height);
+  i32 xb = Clampi32(x, 0, B.Width);
+  i32 yb = Clampi32(y, 0, B.Height);
+  color ca = ColorUnpack(A.Pixels[xa + ya * A.Width]);
+  color cb = ColorUnpack(B.Pixels[xb + yb * B.Height]);
+  C.Pixels[i] = ColorPack(ColorBlend(ca, cb, t));
+};
+
+void
+ImageBlendParallel(p4* P4, image A, image B, image C, float t)
+{ 
+  if (P4 && A.Pixels && B.Pixels && C.Pixels)
+  {
+    _image_blend_args Args =
+    {
+      .A = A, .B = B,
+      .C = C, .t = t
+    };
+    ParallelFor(P4, C.Width * C.Height, _ImageBlendProc, &Args);
+  };
+};
+
+void
+ImageBlendSrcOverSync(image A, image B, image C)
+{
+  if (A.Pixels && B.Pixels && C.Pixels)
+  {
+    for (i32 y = 0; y < C.Height; y++)
+    {
+      for (i32 x = 0; x < C.Width; x++)
+      {
+        i32 xa = Clampi32(x, 0, A.Width);
+        i32 ya = Clampi32(y, 0, A.Height);
+        i32 xb = Clampi32(x, 0, B.Width);
+        i32 yb = Clampi32(y, 0, B.Height);
+        color ca = ColorUnpack(A.Pixels[xa + ya * A.Width]);
+        color cb = ColorUnpack(B.Pixels[xb + yb * B.Height]);
+        float t = (float)cb.a / 255.f;
+        C.Pixels[x + y * C.Width] = ColorPack(ColorBlend(ca, cb, t));
+      };
+    };
+  };
+};
+
+
+PARALLEL_FOR_PROC(_ImageBlendSrcOverProc)
+{
+  _image_blend_args* Args = User;
+  image A = Args->A, B = Args->B, C = Args->C;
+
+  i32 x = i % C.Width;
+  i32 y = i / C.Width;
+
+  i32 xa = Clampi32(x, 0, A.Width);
+  i32 ya = Clampi32(y, 0, A.Height);
+  i32 xb = Clampi32(x, 0, B.Width);
+  i32 yb = Clampi32(y, 0, B.Height);
+  color ca = ColorUnpack(A.Pixels[xa + ya * A.Width]);
+  color cb = ColorUnpack(B.Pixels[xb + yb * B.Height]);
+  float t = (float)cb.a / 255.f;
+  C.Pixels[i] = ColorPack(ColorBlend(ca, cb, t));
+};
+
+void
+ImageBlendSrcOverParallel(p4* P4, image A, image B, image C)
+{ 
+  if (P4 && A.Pixels && B.Pixels && C.Pixels)
+  {
+    _image_blend_args Args =
+    {
+      .A = A, .B = B,
+      .C = C,
+    };
+    ParallelFor(P4, C.Width * C.Height, _ImageBlendSrcOverProc, &Args);
+  };
+};
+
+image
+AppLoadDesktopWallpaper(void)
+{
+  WCHAR Path[MAX_PATH];
+  SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, Path, 0);
+  Path[MAX_PATH-1] = 0;
+
+  FILE* File = _wfopen(Path, L"rb");
+  image Image = {0};
+
+  if (File)
+  {
+    int Width, Height, Channels;
+    Image.Pixels = (u32*)stbi_load_from_file(File, &Width, &Height, &Channels, 4);
+    fclose(File);
+
+    if (Image.Pixels)
+    {
+      Image.Width = Width;
+      Image.Height = Height;
+    };
+  };
+  return Image;
 };
