@@ -1250,3 +1250,116 @@ AsyncRunnerBindWindow(async_runner* Runner, HWND Hwnd, UINT Message, WPARAM Wpar
     LeaveCriticalSection(&Runner->CriticalSection);
   };
 };
+
+typedef struct wallpaper_manager wallpaper_manager;
+struct wallpaper_manager
+{
+  wallpaper_watcher* Watcher;
+  async_runner* Loader;
+  p4* P4;
+  image Image;
+  image_kernel Kernel;
+  image PendingImage;
+  image_kernel PendingKernel;
+  u32 PendingAll;
+};
+
+ASYNC_DEF(_WallpaperManagerReloadAll)
+{
+  wallpaper_manager* Manager = User;
+  image DesktopWallpaper = AppLoadDesktopWallpaper();
+  image_kernel Kernel = ImageKernelMake(12, 12);
+  SamplesFromImageParallel(Manager->P4, DesktopWallpaper, Kernel);
+  ImageTake(DesktopWallpaper);
+
+  RECT WorkArea = {0};
+  
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &WorkArea, 0);
+  i32 Width = WorkArea.right - WorkArea.left;
+  i32 Height = WorkArea.bottom - WorkArea.top;
+
+  image Image = ImageMake(Width, Height);
+
+  ImageFromKernelParallel(Manager->P4, Image, Kernel);
+  Manager->PendingImage = Image;
+  Manager->PendingKernel = Kernel;
+};
+
+ASYNC_DEF(_WallpaperManagerResizeImage)
+{
+  wallpaper_manager* Manager = User;
+  image DesktopWallpaper = AppLoadDesktopWallpaper();
+  image_kernel Kernel = Manager->Kernel;
+
+  RECT WorkArea = {0};
+  
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &WorkArea, 0);
+  i32 Width = WorkArea.right - WorkArea.left;
+  i32 Height = WorkArea.bottom - WorkArea.top;
+
+  image Image = ImageMake(Width, Height);
+
+  ImageFromKernelParallel(Manager->P4, Image, Kernel);
+  Manager->PendingImage = Image;
+};
+
+void
+WallpaperManagerReloadAll(wallpaper_manager* Manager)
+{
+  if (Manager && !AsyncRunnerIsRunning(Manager->Loader))
+  {
+    Manager->PendingAll = 1;
+    AsyncRunnerRun(Manager->Loader, _WallpaperManagerReloadAll, Manager);
+  };
+};
+
+void
+WallpaperManagerResizeImage(wallpaper_manager* Manager)
+{
+  if (Manager && !AsyncRunnerIsRunning(Manager->Loader))
+  {
+    Manager->PendingAll = 0;
+    AsyncRunnerRun(Manager->Loader, _WallpaperManagerResizeImage, Manager);
+  };
+};
+
+void
+WallpapeManagerOnFinish(wallpaper_manager* Manager)
+{
+  if (Manager)
+  {
+    ImageTake(Manager->Image);
+    Manager->Image = Manager->PendingImage;
+    Manager->PendingImage = (image){0};
+
+    if (Manager->PendingAll)
+    {
+      ImageKernelTake(Manager->Kernel);
+      Manager->Kernel = Manager->PendingKernel;
+      Manager->PendingKernel = (image_kernel){0};
+    };
+  };
+};
+
+wallpaper_manager
+WallpaperManagerMake(HWND Hwnd)
+{
+  wallpaper_manager Manager = {0};
+  Manager.Loader = AsyncRunnerMake();
+  Manager.Watcher = WallpaperWatcherMake(Hwnd, 500);
+  Manager.P4 = P4Make(0);
+  AsyncRunnerBindWindow(Manager.Loader, Hwnd, WM_EFFECT_LOADED, 0);
+  return Manager;
+};
+
+void
+WallpaperManagerTake(wallpaper_manager Manager)
+{
+  AsyncRunnerTake(Manager.Loader);
+  WallpaperWatcherTake(Manager.Watcher);
+  P4Take(Manager.P4);
+  ImageTake(Manager.Image);
+  ImageTake(Manager.PendingImage);
+  ImageKernelTake(Manager.Kernel);
+  ImageKernelTake(Manager.PendingKernel);
+};
