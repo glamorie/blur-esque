@@ -908,3 +908,215 @@ AppLoadDesktopWallpaper(void)
   };
   return Image;
 };
+
+typedef struct paint_buffer paint_buffer;
+struct paint_buffer
+{
+  HBITMAP Bitmap;
+  image Image;
+};
+
+paint_buffer
+PaintBufferMake(HDC Hdc, i32 Width, i32 Height)
+{
+  BITMAPINFO Bmi = {0};
+  Bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  Bmi.bmiHeader.biWidth = Width;
+  Bmi.bmiHeader.biHeight = -Height;
+  Bmi.bmiHeader.biPlanes = 1;
+  Bmi.bmiHeader.biBitCount = 32;
+  Bmi.bmiHeader.biCompression = BI_RGB;
+  paint_buffer Buffer = {0};
+  Buffer.Bitmap =  CreateDIBSection(Hdc, &Bmi, DIB_RGB_COLORS, (void**)&Buffer.Image.Pixels, NULL, 0);
+
+  if (Buffer.Image.Pixels)
+  {
+    Buffer.Image.Width = Width;
+    Buffer.Image.Height = Height;
+  };
+  return Buffer;
+};
+
+void
+PaintBufferTake(paint_buffer Buffer)
+{
+  if (Buffer.Image.Pixels)
+  {
+    DeleteBitmap(Buffer.Bitmap);
+  };
+};
+
+typedef struct paint paint;
+struct paint
+{
+  HDC Hdc;
+  paint_buffer Content; // Normal stuff could be renderered here with gdi e.g. text
+  paint_buffer Output; // Apply the effect by blending the content src with the texture
+  // If we move the window, we don't have to re-draw the content, we just have to re-blend the 
+  // content with the blur-esque image
+  p4* P4; // To speed up the parts we can
+};
+
+paint
+PaintMake(HWND Hwnd)
+{
+  HDC WindowDC = GetDC(Hwnd);
+  HDC Hdc = CreateCompatibleDC(WindowDC);
+  ReleaseDC(Hwnd, WindowDC);
+
+  RECT Client;
+  GetClientRect(Hwnd, &Client);
+  i32 Width = Client.right, Height = Client.bottom;
+
+  paint Paint = {0};
+  Paint.Content = PaintBufferMake(Hdc, Width, Height);
+  Paint.Output = PaintBufferMake(Hdc, Width, Height);
+  Paint.P4 = P4Make(0);
+
+  return Paint;
+};
+
+void
+PaintTake(paint Paint)
+{
+  PaintBufferTake(Paint.Content);
+  PaintBufferTake(Paint.Output);
+  if (Paint.Hdc) DeleteDC(Paint.Hdc);
+};
+
+void
+PaintResize(paint* Paint, i32 Width, i32 Height)
+{
+  Width = max(Width, 0), Height = max(Height, 0);
+
+  if (Paint && (Paint->Output.Image.Width != Width || Paint->Output.Image.Height != Height))
+  {
+    PaintBufferTake(Paint->Content);
+    PaintBufferTake(Paint->Output);
+    Paint->Content = PaintBufferMake(Paint->Hdc, Width, Height);
+    Paint->Output = PaintBufferMake(Paint->Hdc, Width, Height);
+  };
+};
+
+typedef struct _image_clear_args _image_clear_args;
+struct _image_clear_args
+{
+  image Image;
+  color Color;
+};
+
+PARALLEL_FOR_PROC(_ImageClearProc)
+{
+  _image_clear_args* Args = Args;
+
+  Args->Image.Pixels[i] = ColorPack(Args->Color);
+};
+
+void
+ImageClearParallel(p4* P4, image Image, color Color)
+{
+  if (P4 && Image.Pixels)
+  {
+    _image_clear_args Args =
+    {
+      .Image = Image,
+      .Color = Color
+    };
+    ParallelFor(P4, Image.Width * Image.Height, _ImageClearProc, &Args);
+  };
+};
+
+void
+PaintClear(paint Paint, color Color)
+{
+  ImageClearParallel(Paint.P4, Paint.Content.Image, Color);
+};
+
+void
+PaintCenteredText(paint Paint, LPWSTR Text, color Color)
+{
+  RECT Rc = {0, 0, Paint.Content.Image.Width, Paint.Content.Image.Height};
+  HBITMAP Bitmap = SelectBitmap(Paint.Hdc, Paint.Content.Bitmap);
+  HFONT Font = SelectFont(Paint.Hdc, GetStockFont(DEFAULT_GUI_FONT));
+  int BkMode = SetBkMode(Paint.Hdc, TRANSPARENT);
+  COLORREF Tc = SetTextColor(Paint.Hdc, RGB(Color.r, Color.g, Color.b));
+
+  DrawTextW(Paint.Hdc, Text, -1, &Rc, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+
+  SetTextColor(Paint.Hdc, Tc);
+  SetBkMode(Paint.Hdc, BkMode);
+  SelectFont(Paint.Hdc, Font);
+};
+
+typedef struct _image_composite_args _image_composite_args;
+struct _image_composite_args
+{
+  paint Paint;
+  image Image;
+  i32 OffsetX, OffsetY;
+};
+
+PARALLEL_FOR_PROC(_PaintCompositeProc)
+{
+  _image_composite_args* Args = User;
+  paint Paint = Args->Paint;
+  image Image = Args->Image;
+  i32 OffsetX = Args->OffsetX, OffsetY = Args->OffsetY;
+
+  i32 x = i % Paint.Output.Image.Width;
+  i32 y = i / Paint.Output.Image.Width;
+  i32 sx = Clampi32(x + OffsetX, 0, Image.Width);
+  i32 sy = Clampi32(y + OffsetY, 0, Image.Height);
+
+  color cc = ColorUnpack(Paint.Content.Image.Pixels[i]);
+  color tc = ColorUnpack(Image.Pixels[sx + sy * Image.Width]);
+  Paint.Output.Image.Pixels[i] = ColorPack(ColorBlend(tc, cc, (float)cc.a / 255.f));
+};
+
+typedef struct _image_composite_fallback_args _image_composite_fallback_args;
+struct _image_composite_fallback_args
+{
+  paint Paint;
+  color Fallback;
+};
+
+PARALLEL_FOR_PROC(_PaintCompositeFallbackProc)
+{
+  _image_composite_fallback_args* Args = User;
+  paint Paint = Args->Paint;
+  color Fallback = Args->Fallback;
+  color cc = ColorUnpack(Paint.Content.Image.Pixels[i]);
+  Paint.Output.Image.Pixels[i] = ColorPack(ColorBlend(Fallback, cc, (float)cc.a / 255.f));
+};
+
+void
+PaintComposite(paint Paint, i32 OffsetX, i32 OffsetY, image Image, color Fallback)
+{
+  if (Image.Pixels)
+  {
+    _image_composite_args Args = 
+    {
+      .Paint = Paint,
+      .Image = Image,
+      .OffsetX = OffsetX,
+      .OffsetY = OffsetY,
+    };
+    ParallelFor(Paint.P4, Paint.Output.Image.Width * Paint.Output.Image.Height, _PaintCompositeProc, &Args);
+  } else
+  {
+    _image_composite_fallback_args Args =
+    {
+      .Paint = Paint,
+      .Fallback = Fallback
+    };
+    ParallelFor(Paint.P4, Paint.Output.Image.Width * Paint.Output.Image.Width, _PaintCompositeFallbackProc, &Args);
+  };
+};
+
+void
+PaintPresent(paint Paint, HDC Hdc)
+{
+  SelectBitmap(Paint.Hdc, Paint.Output.Bitmap);
+  BitBlt(Hdc, 0, 0, Paint.Output.Image.Width, Paint.Output.Image.Height, Paint.Hdc, 0, 0, SRCCOPY);
+  SelectBitmap(Paint.Hdc, NULL);
+};
