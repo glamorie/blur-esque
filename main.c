@@ -283,3 +283,152 @@ WallpaperWatcherTake(wallpaper_watcher* Watcher)
     free(Watcher);
   };
 };
+
+typedef struct p4 p4;
+
+typedef struct p4_worker p4_worker;
+struct p4_worker
+{
+  p4* Parent;
+  usize Start, End, Index;
+};
+
+typedef void
+p4_function(usize i, void* User);
+
+#define p4_PROC(Name) \
+void Name(usize i, void* User)
+
+struct p4
+{
+  CRITICAL_SECTION CriticalSection;
+  HANDLE* Threads;
+  p4_worker* Workers;
+  usize Length;
+  usize Active;
+  HANDLE WorkDone;
+  HANDLE WaitingForWork;
+  void* User;
+  p4_function* Function;
+  u32 Stop;
+};
+
+DWORD WINAPI
+P4ThreadProc(void* User)
+{
+  p4_worker* Worker = User;
+  p4* Parent = Worker->Parent;
+
+  wchar_t Buffer[0x100];
+  swprintf(Buffer, 0x100, L"ParallelForThread_%zu", Worker->Index + 1);
+  Buffer[0xFF] = 0;
+  SetThreadDescription(GetCurrentThread(), Buffer);
+
+  while (1)
+  {
+    WaitForSingleObject(Parent->WaitingForWork, INFINITE);
+    EnterCriticalSection(&Parent->CriticalSection);
+    u32 Stop = Parent->Stop;
+    LeaveCriticalSection(&Parent->CriticalSection);
+    if (Stop) break;
+
+    for (usize i = Worker->Start; i < Worker->End; i++)
+    {
+      Parent->Function(i, Parent->User);
+    };
+    
+    EnterCriticalSection(&Parent->CriticalSection);
+    AppAssert(Parent->Active, "Something went wrong"); 
+    Parent->Active--;
+    if (Parent->Active == 0)
+    {
+      ResetEvent(Parent->WaitingForWork);
+      SetEvent(Parent->WorkDone);
+    };
+    LeaveCriticalSection(&Parent->CriticalSection);
+    WaitForSingleObject(Parent->WorkDone, INFINITE);
+  };
+  return 0;
+};
+
+p4*
+P4Make(usize Threads)
+{
+  if (!Threads) Threads = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+
+  usize BlockSize = sizeof(p4) + (sizeof(p4_worker) + sizeof(HANDLE)) * Threads;
+
+  p4* P4 = (p4*)malloc(BlockSize);
+
+
+  if (P4)
+  {
+    memset(P4, 0, sizeof(*P4));
+    P4->Threads = (HANDLE*)(P4 + 1);
+    P4->Workers = (p4_worker*)(P4->Threads + Threads);
+    P4->Length = Threads;
+    P4->WaitingForWork = CreateEventA(NULL, TRUE, FALSE, NULL);
+    P4->WorkDone = CreateEventA(NULL, TRUE, TRUE, NULL);
+    InitializeCriticalSection(&P4->CriticalSection);
+
+    for (usize i = 0; i < Threads; i++)
+    {
+      p4_worker* Worker = P4->Workers + i;
+      Worker->Index = i;
+      Worker->Start = Worker->End = 0;
+      Worker->Parent = P4;
+      P4->Threads[i] = CreateThread(NULL, 0, P4ThreadProc, Worker, 0, 0);
+    };
+  };
+  return P4;
+};
+
+void
+P4Take(p4* P4)
+{
+  if (P4)
+  {
+    WaitForSingleObject(P4->WorkDone, INFINITE);
+    EnterCriticalSection(&P4->CriticalSection);
+    P4->Active = P4->Length;
+    P4->Stop = 1;
+    SetEvent(P4->WaitingForWork);
+    LeaveCriticalSection(&P4->CriticalSection);
+    WaitForMultipleObjects(P4->Length, P4->Threads, TRUE, INFINITE);
+
+    for (usize i = 0; i < P4->Length; i++) CloseHandle(P4->Threads[i]);
+    CloseHandle(P4->WaitingForWork);
+    CloseHandle(P4->WorkDone);
+    DeleteCriticalSection(&P4->CriticalSection);
+    free(P4);
+  };
+};
+
+void
+ParallelFor(p4* P4, usize Count, p4_function* Function, void* User)
+{
+  if (P4 && Function && Count)
+  {
+    WaitForSingleObject(P4->WorkDone, INFINITE);
+    EnterCriticalSection(&P4->CriticalSection);
+    
+    usize ChunkSize = (Count + P4->Length - 1) / P4->Length;
+    for (usize i = 0; i < P4->Length; i++)
+    {
+      p4_worker* Worker = P4->Workers + i;
+      usize Start = ChunkSize * i;
+      usize End = ChunkSize * (i + 1);
+      Worker->Start = Start < Count ? Start : Count;
+      Worker->End = End < Count ? End : Count;
+    };
+    P4->Function = Function;
+    P4->User = User;
+    P4->Active = P4->Length;
+    
+    ResetEvent(P4->WorkDone);
+    SetEvent(P4->WaitingForWork);
+    LeaveCriticalSection(&P4->CriticalSection);
+
+    WaitForSingleObject(P4->WorkDone, INFINITE);
+  };
+};
