@@ -308,6 +308,7 @@ struct p4
   p4_worker* Workers;
   usize Length;
   usize Active;
+  usize Started;
   HANDLE WorkDone;
   HANDLE WaitingForWork;
   void* User;
@@ -331,6 +332,8 @@ P4ThreadProc(void* User)
     WaitForSingleObject(Parent->WaitingForWork, INFINITE);
     EnterCriticalSection(&Parent->CriticalSection);
     u32 Stop = Parent->Stop;
+    Parent->Started++;
+    if (Parent->Started == Parent->Length - 1) ResetEvent(Parent->WaitingForWork);
     LeaveCriticalSection(&Parent->CriticalSection);
     if (Stop) break;
 
@@ -344,7 +347,6 @@ P4ThreadProc(void* User)
     Parent->Active--;
     if (Parent->Active == 0)
     {
-      ResetEvent(Parent->WaitingForWork);
       SetEvent(Parent->WorkDone);
     };
     LeaveCriticalSection(&Parent->CriticalSection);
@@ -394,6 +396,7 @@ P4Take(p4* P4)
     EnterCriticalSection(&P4->CriticalSection);
     P4->Active = P4->Length;
     P4->Stop = 1;
+    P4->Started = 0;
     SetEvent(P4->WaitingForWork);
     LeaveCriticalSection(&P4->CriticalSection);
     WaitForMultipleObjects(P4->Length, P4->Threads, TRUE, INFINITE);
@@ -426,6 +429,7 @@ ParallelFor(p4* P4, usize Count, p4_function* Function, void* User)
     P4->Function = Function;
     P4->User = User;
     P4->Active = P4->Length;
+    P4->Started = 0;
     
     ResetEvent(P4->WorkDone);
     SetEvent(P4->WaitingForWork);
