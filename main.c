@@ -196,7 +196,8 @@ if (!(Cond)) AppFatalF("%f(%d) %s", __FILE__, __LINE__, (Msg));
 if (!(Cond)) AppFatalF(Msg);
 #endif
 
-int wWinMain(HINSTANCE a, HINSTANCE b, LPWSTR c, int d)
+// int wWinMain(HINSTANCE a, HINSTANCE b, LPWSTR c, int d)
+int main(void)
 {
   AppDisableDpiScaling();
   HWND Hwnd = WindowMake("Blur-Esque effect", 1200, 600);
@@ -308,7 +309,6 @@ struct p4
   p4_worker* Workers;
   usize Length;
   usize Active;
-  usize Started;
   HANDLE WorkDone;
   HANDLE WaitingForWork;
   void* User;
@@ -332,8 +332,6 @@ P4ThreadProc(void* User)
     WaitForSingleObject(Parent->WaitingForWork, INFINITE);
     EnterCriticalSection(&Parent->CriticalSection);
     u32 Stop = Parent->Stop;
-    Parent->Started++;
-    if (Parent->Started == Parent->Length - 1) ResetEvent(Parent->WaitingForWork);
     LeaveCriticalSection(&Parent->CriticalSection);
     if (Stop) break;
 
@@ -347,6 +345,7 @@ P4ThreadProc(void* User)
     Parent->Active--;
     if (Parent->Active == 0)
     {
+      ResetEvent(Parent->WaitingForWork);
       SetEvent(Parent->WorkDone);
     };
     LeaveCriticalSection(&Parent->CriticalSection);
@@ -396,7 +395,6 @@ P4Take(p4* P4)
     EnterCriticalSection(&P4->CriticalSection);
     P4->Active = P4->Length;
     P4->Stop = 1;
-    P4->Started = 0;
     SetEvent(P4->WaitingForWork);
     LeaveCriticalSection(&P4->CriticalSection);
     WaitForMultipleObjects(P4->Length, P4->Threads, TRUE, INFINITE);
@@ -429,8 +427,6 @@ ParallelFor(p4* P4, usize Count, p4_function* Function, void* User)
     P4->Function = Function;
     P4->User = User;
     P4->Active = P4->Length;
-    P4->Started = 0;
-    
     ResetEvent(P4->WorkDone);
     SetEvent(P4->WaitingForWork);
     LeaveCriticalSection(&P4->CriticalSection);
@@ -1049,22 +1045,6 @@ PaintClear(paint Paint, color Color)
   ImageClearParallel(Paint.P4, Paint.Content.Image, Color);
 };
 
-void
-PaintCenteredText(paint Paint, LPWSTR Text, color Color)
-{
-  RECT Rc = {0, 0, Paint.Content.Image.Width, Paint.Content.Image.Height};
-  HBITMAP Bitmap = SelectBitmap(Paint.Hdc, Paint.Content.Bitmap);
-  HFONT Font = SelectFont(Paint.Hdc, GetStockFont(DEFAULT_GUI_FONT));
-  int BkMode = SetBkMode(Paint.Hdc, TRANSPARENT);
-  COLORREF Tc = SetTextColor(Paint.Hdc, RGB(Color.r, Color.g, Color.b));
-
-  DrawTextW(Paint.Hdc, Text, -1, &Rc, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
-
-  SetTextColor(Paint.Hdc, Tc);
-  SetBkMode(Paint.Hdc, BkMode);
-  SelectFont(Paint.Hdc, Font);
-};
-
 typedef struct _image_composite_args _image_composite_args;
 struct _image_composite_args
 {
@@ -1433,13 +1413,7 @@ AppOnMoved(app* App)
 {
   if (App)
   {
-    POINT Offset = WindowGetOffset(App->Hwnd);
-    const i32 Align = 100;
-
-    HDC Hdc = GetDC(App->Hwnd);
-    PaintComposite(App->Paint, Offset.x, Offset.y, App->WallpaperManager.Image, rgb(33, 33, 33));
-    PaintPresent(App->Paint, Hdc);
-    ReleaseDC(App->Hwnd, Hdc);
+    InvalidateRect(App->Hwnd, 0, 0);
   };
 };
 
@@ -1458,8 +1432,8 @@ AppOnPaint(app* App, HDC Hdc)
   if (!App) return;
   
   POINT Offset = WindowGetOffset(App->Hwnd);
-  PaintClear(App->Paint, rgba(0, 0, 0, 0.75));
-  PaintCenteredText(App->Paint, L"This is an example of content", rgb(200, 200, 200));
+  PaintClear(App->Paint, rgba(16, 3, 36, 0.4));
+  
 
   PaintComposite(App->Paint, Offset.x, Offset.y, App->WallpaperManager.Image, rgb(33, 33, 33));
   PaintPresent(App->Paint, Hdc);
