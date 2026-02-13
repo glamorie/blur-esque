@@ -307,10 +307,10 @@ struct p4
   CRITICAL_SECTION CriticalSection;
   HANDLE* Threads;
   p4_worker* Workers;
+  HANDLE* Waiting;
+  HANDLE* Done;
   usize Length;
-  usize Active;
-  HANDLE WorkDone;
-  HANDLE WaitingForWork;
+
   void* User;
   p4_function* Function;
   u32 Stop;
@@ -329,7 +329,7 @@ P4ThreadProc(void* User)
 
   while (1)
   {
-    WaitForSingleObject(Parent->WaitingForWork, INFINITE);
+    WaitForSingleObject(Parent->Waiting[Worker->Index], INFINITE);
     EnterCriticalSection(&Parent->CriticalSection);
     u32 Stop = Parent->Stop;
     LeaveCriticalSection(&Parent->CriticalSection);
@@ -339,17 +339,8 @@ P4ThreadProc(void* User)
     {
       Parent->Function(i, Parent->User);
     };
-    
-    EnterCriticalSection(&Parent->CriticalSection);
-    AppAssert(Parent->Active, "Something went wrong"); 
-    Parent->Active--;
-    if (Parent->Active == 0)
-    {
-      ResetEvent(Parent->WaitingForWork);
-      SetEvent(Parent->WorkDone);
-    };
-    LeaveCriticalSection(&Parent->CriticalSection);
-    WaitForSingleObject(Parent->WorkDone, INFINITE);
+
+    SetEvent(Parent->Done[Worker->Index]);
   };
   return 0;
 };
@@ -359,7 +350,7 @@ P4Make(usize Threads)
 {
   if (!Threads) Threads = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
 
-  usize BlockSize = sizeof(p4) + (sizeof(p4_worker) + sizeof(HANDLE)) * Threads;
+  usize BlockSize = sizeof(p4) + (sizeof(p4_worker) + sizeof(HANDLE) * 3) * Threads;
 
   p4* P4 = (p4*)malloc(BlockSize);
 
@@ -368,15 +359,18 @@ P4Make(usize Threads)
   {
     memset(P4, 0, sizeof(*P4));
     P4->Threads = (HANDLE*)(P4 + 1);
-    P4->Workers = (p4_worker*)(P4->Threads + Threads);
+    P4->Waiting = (HANDLE*)(P4->Threads + Threads);
+    P4->Done = (HANDLE*)(P4->Waiting + Threads);
+    P4->Workers = (p4_worker*)(P4->Done + Threads);
     P4->Length = Threads;
-    P4->WaitingForWork = CreateEventA(NULL, TRUE, FALSE, NULL);
-    P4->WorkDone = CreateEventA(NULL, TRUE, TRUE, NULL);
     InitializeCriticalSection(&P4->CriticalSection);
 
     for (usize i = 0; i < Threads; i++)
     {
       p4_worker* Worker = P4->Workers + i;
+      P4->Waiting[i] = CreateEventA(0, FALSE, FALSE, 0);
+      P4->Done[i] = CreateEventA(0, FALSE, FALSE, 0);
+
       Worker->Index = i;
       Worker->Start = Worker->End = 0;
       Worker->Parent = P4;
@@ -391,28 +385,33 @@ P4Take(p4* P4)
 {
   if (P4)
   {
-    WaitForSingleObject(P4->WorkDone, INFINITE);
     EnterCriticalSection(&P4->CriticalSection);
-    P4->Active = P4->Length;
     P4->Stop = 1;
-    SetEvent(P4->WaitingForWork);
+    for (usize i = 0; i < P4->Length; i++)
+    {
+      SetEvent(P4->Waiting[i]);
+    };    
     LeaveCriticalSection(&P4->CriticalSection);
     WaitForMultipleObjects(P4->Length, P4->Threads, TRUE, INFINITE);
 
-    for (usize i = 0; i < P4->Length; i++) CloseHandle(P4->Threads[i]);
-    CloseHandle(P4->WaitingForWork);
-    CloseHandle(P4->WorkDone);
+    for (usize i = 0; i < P4->Length; i++) 
+    {
+      CloseHandle(P4->Threads[i]);
+      CloseHandle(P4->Waiting[i]);
+      CloseHandle(P4->Done[i]);
+    };
+    
     DeleteCriticalSection(&P4->CriticalSection);
     free(P4);
   };
 };
+
 
 void
 ParallelFor(p4* P4, usize Count, p4_function* Function, void* User)
 {
   if (P4 && Function && Count)
   {
-    WaitForSingleObject(P4->WorkDone, INFINITE);
     EnterCriticalSection(&P4->CriticalSection);
     
     usize ChunkSize = (Count + P4->Length - 1) / P4->Length;
@@ -423,15 +422,13 @@ ParallelFor(p4* P4, usize Count, p4_function* Function, void* User)
       usize End = ChunkSize * (i + 1);
       Worker->Start = Start < Count ? Start : Count;
       Worker->End = End < Count ? End : Count;
+      SetEvent(P4->Waiting[i]);
     };
     P4->Function = Function;
     P4->User = User;
-    P4->Active = P4->Length;
-    ResetEvent(P4->WorkDone);
-    SetEvent(P4->WaitingForWork);
     LeaveCriticalSection(&P4->CriticalSection);
 
-    WaitForSingleObject(P4->WorkDone, INFINITE);
+    WaitForMultipleObjects(P4->Length, P4->Done, TRUE, INFINITE);
   };
 };
 
@@ -1045,6 +1042,61 @@ PaintClear(paint Paint, color Color)
   ImageClearParallel(Paint.P4, Paint.Content.Image, Color);
 };
 
+typedef struct _paint_solid_rect_args _paint_solid_rect_args;
+struct _paint_solid_rect_args
+{
+  image Image;
+  i32 x, y, Width;
+  color Color;
+};
+
+PARALLEL_FOR_PROC(_PaintSolidRectProc)
+{
+  _paint_solid_rect_args* Args = User;
+  image Image = Args->Image;
+  i32 x = Args->x + i % Args->Width;
+  i32 y = Args->y + i / Args->Width;
+  usize n = x + y * Image.Width;
+  color In = Args->Color;
+  Image.Pixels[n] = ColorPack(ColorBlend(ColorUnpack(Image.Pixels[n]), In, (float)In.a / 255.f));
+};
+
+void
+PaintSolidRect(paint Paint, i32 x, i32 y, i32 Width, i32 Height, color Color)
+{
+  if (Paint.P4 && Paint.Content.Image.Pixels)
+  {
+    i32 Left = Clampi32(x, 0, Paint.Content.Image.Width);
+    i32 Right = Clampi32(x + Width, 0, Paint.Content.Image.Width);
+    i32 Top = Clampi32(y, 0, Paint.Content.Image.Height);
+    i32 Bottom = Clampi32(y + Height, 0, Paint.Content.Image.Height);
+    i32 Width = Maxi32(0, Right - Left), Height = Maxi32(0, Bottom - Top);
+
+    _paint_solid_rect_args Args =
+    {
+      .Image = Paint.Content.Image,
+      .x = Left, .y = Top, 
+      .Width = Width,
+      .Color = Color
+    };
+
+    ParallelFor(Paint.P4, Width * Height, _PaintSolidRectProc, &Args);
+  };
+};
+
+void
+PaintExampleContent(paint Paint)
+{
+  for (usize i = 0; i < 10; i++)
+  {
+    const i32 Height = 50, Gap = 10;
+    i32 dy = (Height + Gap) * i;
+    u8 g = 44 + i * 5;
+    color Fill = {g, g, g, g};
+    PaintSolidRect(Paint, 10, 10 + dy, 300, Height, Fill);
+  };
+};
+
 typedef struct _image_composite_args _image_composite_args;
 struct _image_composite_args
 {
@@ -1433,7 +1485,7 @@ AppOnPaint(app* App, HDC Hdc)
   
   POINT Offset = WindowGetOffset(App->Hwnd);
   PaintClear(App->Paint, rgba(16, 3, 36, 0.4));
-  
+  PaintExampleContent(App->Paint);
 
   PaintComposite(App->Paint, Offset.x, Offset.y, App->WallpaperManager.Image, rgb(33, 33, 33));
   PaintPresent(App->Paint, Hdc);
