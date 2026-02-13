@@ -196,8 +196,7 @@ if (!(Cond)) AppFatalF("%f(%d) %s", __FILE__, __LINE__, (Msg));
 if (!(Cond)) AppFatalF(Msg);
 #endif
 
-// int wWinMain(HINSTANCE a, HINSTANCE b, LPWSTR c, int d)
-int main(void)
+int wWinMain(HINSTANCE a, HINSTANCE b, LPWSTR c, int d)
 {
   AppDisableDpiScaling();
   HWND Hwnd = WindowMake("Blur-Esque effect", 1200, 600);
@@ -1091,8 +1090,8 @@ PaintExampleContent(paint Paint)
   {
     const i32 Height = 50, Gap = 10;
     i32 dy = (Height + Gap) * i;
-    u8 g = 44 + i * 5;
-    color Fill = {g, g, g, g};
+    u8 g = 255 - i * 15;
+    color Fill = {44, 44, 44, g};
     PaintSolidRect(Paint, 10, 10 + dy, 300, Height, Fill);
   };
 };
@@ -1475,6 +1474,7 @@ AppOnResize(app* App, i32 Width, i32 Height)
   if (App)
   {
     PaintResize(&App->Paint, Width, Height);
+    InvalidateRect(App->Hwnd, 0, 0);
   };
 };
 
@@ -1484,7 +1484,7 @@ AppOnPaint(app* App, HDC Hdc)
   if (!App) return;
   
   POINT Offset = WindowGetOffset(App->Hwnd);
-  PaintClear(App->Paint, rgba(16, 3, 36, 0.4));
+  PaintClear(App->Paint, rgba(0, 0, 0, 0.84));
   PaintExampleContent(App->Paint);
 
   PaintComposite(App->Paint, Offset.x, Offset.y, App->WallpaperManager.Image, rgb(33, 33, 33));
