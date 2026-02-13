@@ -443,7 +443,7 @@ struct color
 };
 
 #define rgba(r, g, b, a) ((color){(r), (g), (b), (a) * 255})
-#define rgb(r, g, b) rgba(r, g, b)
+#define rgb(r, g, b) rgba(r, g, b, 1)
 
 inline color
 ColorUnpack(u32 c)
@@ -586,8 +586,8 @@ SampleImageSync(image Image, image_kernel Kernel)
       u32 c = i % Kernel.Columns;
       u32 r = i / Kernel.Columns;
       
-      i32 x = Clampi32(c * TileWidth + TileWidth / 2, 0, Image.Width);
-      i32 y = Clampi32(r * TileHeight + TileHeight / 2, 0, Image.Height);
+      i32 x = Clampi32(c * TileWidth + TileWidth / 2, 0, Image.Width - 1);
+      i32 y = Clampi32(r * TileHeight + TileHeight / 2, 0, Image.Height - 1);
       
       image_sample* Sample = Kernel.Value + i;
       Sample->Color = ColorUnpack(Image.Pixels[x + y * Image.Width]);
@@ -615,8 +615,8 @@ PARALLEL_FOR_PROC(_SampleImageProc)
   i32 TileWidth = Image.Width / Kernel.Columns;
   i32 TileHeight = Image.Height / Kernel.Rows;
   
-  i32 x = Clampi32(c * TileWidth + TileWidth / 2, 0, Image.Width);
-  i32 y = Clampi32(r * TileHeight + TileHeight / 2, 0, Image.Height);
+  i32 x = Clampi32(c * TileWidth + TileWidth / 2, 0, Image.Width - 1);
+  i32 y = Clampi32(r * TileHeight + TileHeight / 2, 0, Image.Height - 1);
   
   image_sample* Sample = Kernel.Value + i;
   Sample->Color = ColorUnpack(Image.Pixels[x + y * Image.Width]);
@@ -646,7 +646,7 @@ ImageFromKernelSync(image Image, image_kernel Kernel)
   {
     i32 TileWidth = Image.Width / Kernel.Columns;
     i32 TileHeight = Image.Height / Kernel.Rows;
-    const i32 SampleRadius = 2;
+    const i32 SampleRadius = 3;
     
     for (i32 y = 0; y < Image.Height; y++)
     {
@@ -659,7 +659,7 @@ ImageFromKernelSync(image Image, image_kernel Kernel)
         i32 LocalRow = y / TileHeight;
         
         i32 Left = Clampi32(LocalCol - SampleRadius, 0, Kernel.Columns);
-        i32 Right = Clampi32(LocalCol + SampleRadius + 1, 0, Kernel.Rows);
+        i32 Right = Clampi32(LocalCol + SampleRadius + 1, 0, Kernel.Columns);
         i32 Top = Clampi32(LocalRow - SampleRadius, 0, Kernel.Rows);
         i32 Bottom = Clampi32(LocalRow + SampleRadius + 1, 0, Kernel.Rows);
         
@@ -671,7 +671,7 @@ ImageFromKernelSync(image Image, image_kernel Kernel)
             float sx = Sample->x * Image.Width;
             float sy = Sample->y * Image.Height;
             float dx = (sx - x) / (float)TileWidth;
-            float dy = (sy - x) / (float)TileHeight;
+            float dy = (sy - y) / (float)TileHeight;
             float k = expf(-(dx * dx + dy * dy));
             
             or += ((float)Sample->Color.r / 255.f * k);
@@ -708,7 +708,7 @@ PARALLEL_FOR_PROC(_ImageFromKernelProc)
   image Image = Args->Image;
   image_kernel Kernel = Args->Kernel;
   i32 SampleRadius = Args->Radius;
-  
+
   i32 x = i % Image.Width;
   i32 y = i / Image.Width;
   i32 TileWidth = Image.Width / Kernel.Columns;
@@ -721,7 +721,7 @@ PARALLEL_FOR_PROC(_ImageFromKernelProc)
   i32 LocalRow = y / TileHeight;
   
   i32 Left = Clampi32(LocalCol - SampleRadius, 0, Kernel.Columns);
-  i32 Right = Clampi32(LocalCol + SampleRadius + 1, 0, Kernel.Rows);
+  i32 Right = Clampi32(LocalCol + SampleRadius + 1, 0, Kernel.Columns);
   i32 Top = Clampi32(LocalRow - SampleRadius, 0, Kernel.Rows);
   i32 Bottom = Clampi32(LocalRow + SampleRadius + 1, 0, Kernel.Rows);
   
@@ -733,7 +733,7 @@ PARALLEL_FOR_PROC(_ImageFromKernelProc)
       float sx = Sample->x * Image.Width;
       float sy = Sample->y * Image.Height;
       float dx = (sx - x) / (float)TileWidth;
-      float dy = (sy - x) / (float)TileHeight;
+      float dy = (sy - y) / (float)TileHeight;
       float k = expf(-(dx * dx + dy * dy));
       
       or += ((float)Sample->Color.r / 255.f * k);
@@ -748,7 +748,8 @@ PARALLEL_FOR_PROC(_ImageFromKernelProc)
   og /= w;
   ob /= w;
   oa /= w;
-  color Out = {(u8)(or * 255.f), (u8)(og * 255.f), (u8)(ob * 255.f), (u8)(ob * 255.f)};
+  u8 r = (u8)(or * 255), g = (u8)(og * 255), b = (u8)(ob * 255), a = (u8)(oa * 255);
+  color Out = {r, g, b, a};
   
   Image.Pixels[i] = ColorPack(Out);
 };
@@ -778,10 +779,10 @@ ImageBlendSync(image A, image B, image C, float t)
     {
       for (i32 x = 0; x < C.Width; x++)
       {
-        i32 xa = Clampi32(x, 0, A.Width);
-        i32 ya = Clampi32(y, 0, A.Height);
-        i32 xb = Clampi32(x, 0, B.Width);
-        i32 yb = Clampi32(y, 0, B.Height);
+        i32 xa = Clampi32(x, 0, A.Width - 1);
+        i32 ya = Clampi32(y, 0, A.Height - 1);
+        i32 xb = Clampi32(x, 0, B.Width - 1);
+        i32 yb = Clampi32(y, 0, B.Height - 1);
         color ca = ColorUnpack(A.Pixels[xa + ya * A.Width]);
         color cb = ColorUnpack(B.Pixels[xb + yb * B.Height]);
         C.Pixels[x + y * C.Width] = ColorPack(ColorBlend(ca, cb, t));
@@ -806,10 +807,10 @@ PARALLEL_FOR_PROC(_ImageBlendProc)
   i32 x = i % C.Width;
   i32 y = i / C.Width;
 
-  i32 xa = Clampi32(x, 0, A.Width);
-  i32 ya = Clampi32(y, 0, A.Height);
-  i32 xb = Clampi32(x, 0, B.Width);
-  i32 yb = Clampi32(y, 0, B.Height);
+  i32 xa = Clampi32(x, 0, A.Width - 1);
+  i32 ya = Clampi32(y, 0, A.Height - 1);
+  i32 xb = Clampi32(x, 0, B.Width - 1);
+  i32 yb = Clampi32(y, 0, B.Height - 1);
   color ca = ColorUnpack(A.Pixels[xa + ya * A.Width]);
   color cb = ColorUnpack(B.Pixels[xb + yb * B.Height]);
   C.Pixels[i] = ColorPack(ColorBlend(ca, cb, t));
@@ -838,10 +839,10 @@ ImageBlendSrcOverSync(image A, image B, image C)
     {
       for (i32 x = 0; x < C.Width; x++)
       {
-        i32 xa = Clampi32(x, 0, A.Width);
-        i32 ya = Clampi32(y, 0, A.Height);
-        i32 xb = Clampi32(x, 0, B.Width);
-        i32 yb = Clampi32(y, 0, B.Height);
+        i32 xa = Clampi32(x, 0, A.Width - 1);
+        i32 ya = Clampi32(y, 0, A.Height - 1);
+        i32 xb = Clampi32(x, 0, B.Width - 1);
+        i32 yb = Clampi32(y, 0, B.Height - 1);
         color ca = ColorUnpack(A.Pixels[xa + ya * A.Width]);
         color cb = ColorUnpack(B.Pixels[xb + yb * B.Height]);
         float t = (float)cb.a / 255.f;
@@ -860,10 +861,10 @@ PARALLEL_FOR_PROC(_ImageBlendSrcOverProc)
   i32 x = i % C.Width;
   i32 y = i / C.Width;
 
-  i32 xa = Clampi32(x, 0, A.Width);
-  i32 ya = Clampi32(y, 0, A.Height);
-  i32 xb = Clampi32(x, 0, B.Width);
-  i32 yb = Clampi32(y, 0, B.Height);
+  i32 xa = Clampi32(x, 0, A.Width - 1);
+  i32 ya = Clampi32(y, 0, A.Height - 1);
+  i32 xb = Clampi32(x, 0, B.Width - 1);
+  i32 yb = Clampi32(y, 0, B.Height - 1);
   color ca = ColorUnpack(A.Pixels[xa + ya * A.Width]);
   color cb = ColorUnpack(B.Pixels[xb + yb * B.Height]);
   float t = (float)cb.a / 255.f;
@@ -904,6 +905,17 @@ AppLoadDesktopWallpaper(void)
     {
       Image.Width = Width;
       Image.Height = Height;
+      usize Cap = Width * Height;
+      for (usize i = 0; i < Cap; i++)
+      {
+        u32 c = Image.Pixels[i];
+        Image.Pixels[i] = ( // convert to argb from abgr
+          ((u32)(u8)(c >> 0) << 16) |
+          ((u32)(u8)(c >> 8) << 8) |
+          ((u32)(u8)(c >> 16) << 0) |
+          ((u32)(u8)(c >> 24) << 24)
+        );
+      };
     };
   };
   return Image;
@@ -972,6 +984,7 @@ PaintMake(HWND Hwnd)
   Paint.Content = PaintBufferMake(Hdc, Width, Height);
   Paint.Output = PaintBufferMake(Hdc, Width, Height);
   Paint.P4 = P4Make(0);
+  Paint.Hdc = Hdc;
 
   return Paint;
 };
@@ -1007,7 +1020,7 @@ struct _image_clear_args
 
 PARALLEL_FOR_PROC(_ImageClearProc)
 {
-  _image_clear_args* Args = Args;
+  _image_clear_args* Args = User;
 
   Args->Image.Pixels[i] = ColorPack(Args->Color);
 };
@@ -1065,8 +1078,8 @@ PARALLEL_FOR_PROC(_PaintCompositeProc)
 
   i32 x = i % Paint.Output.Image.Width;
   i32 y = i / Paint.Output.Image.Width;
-  i32 sx = Clampi32(x + OffsetX, 0, Image.Width);
-  i32 sy = Clampi32(y + OffsetY, 0, Image.Height);
+  i32 sx = Clampi32(x + OffsetX, 0, Image.Width - 1);
+  i32 sy = Clampi32(y + OffsetY, 0, Image.Height - 1);
 
   color cc = ColorUnpack(Paint.Content.Image.Pixels[i]);
   color tc = ColorUnpack(Image.Pixels[sx + sy * Image.Width]);
@@ -1109,7 +1122,7 @@ PaintComposite(paint Paint, i32 OffsetX, i32 OffsetY, image Image, color Fallbac
       .Paint = Paint,
       .Fallback = Fallback
     };
-    ParallelFor(Paint.P4, Paint.Output.Image.Width * Paint.Output.Image.Width, _PaintCompositeFallbackProc, &Args);
+    ParallelFor(Paint.P4, Paint.Output.Image.Width * Paint.Output.Image.Height, _PaintCompositeFallbackProc, &Args);
   };
 };
 
@@ -1117,7 +1130,7 @@ void
 PaintPresent(paint Paint, HDC Hdc)
 {
   SelectBitmap(Paint.Hdc, Paint.Output.Bitmap);
-  BitBlt(Hdc, 0, 0, Paint.Output.Image.Width, Paint.Output.Image.Height, Paint.Hdc, 0, 0, SRCCOPY);
+  BitBlt(Hdc, 0, 0, Paint.Output.Image.Width, Paint.Output.Image.Height, Paint.Hdc, 0, 0, SRCCOPY),
   SelectBitmap(Paint.Hdc, NULL);
 };
 
@@ -1268,7 +1281,7 @@ ASYNC_DEF(_WallpaperManagerReloadAll)
 {
   wallpaper_manager* Manager = User;
   image DesktopWallpaper = AppLoadDesktopWallpaper();
-  image_kernel Kernel = ImageKernelMake(12, 12);
+  image_kernel Kernel = ImageKernelMake(10, 10);
   SamplesFromImageParallel(Manager->P4, DesktopWallpaper, Kernel);
   ImageTake(DesktopWallpaper);
 
@@ -1363,3 +1376,123 @@ WallpaperManagerTake(wallpaper_manager Manager)
   ImageKernelTake(Manager.Kernel);
   ImageKernelTake(Manager.PendingKernel);
 };
+
+
+struct app
+{
+  HWND Hwnd;
+  wallpaper_manager WallpaperManager;
+  paint Paint;
+};
+
+POINT
+WindowGetOffset(HWND Hwnd)
+{
+  POINT TopLeft = {0};
+  ClientToScreen(Hwnd, &TopLeft);
+  RECT WorkArea = {0};
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &WorkArea, 0);
+
+  POINT Offset = {TopLeft.x - WorkArea.left, TopLeft.y - WorkArea.top};
+  return Offset;
+};
+
+
+app*
+AppMake(HWND Hwnd)
+{
+  app* App = calloc(1, sizeof(*App));
+  if (App)
+  {
+    App->Hwnd = Hwnd;
+    App->WallpaperManager = WallpaperManagerMake(Hwnd);
+    App->Paint = PaintMake(Hwnd);
+    WallpaperManagerReloadAll(&App->WallpaperManager);
+  };
+  return App;
+};
+
+void
+AppTake(app* App)
+{
+  if (App)
+  {
+    WallpaperManagerTake(App->WallpaperManager);
+    PaintTake(App->Paint);
+    free(App);
+    PostQuitMessage(0);
+  };
+};
+
+void
+AppOnMoved(app* App)
+{
+  if (App)
+  {
+    POINT Offset = WindowGetOffset(App->Hwnd);
+    const i32 Align = 100;
+
+    HDC Hdc = GetDC(App->Hwnd);
+    PaintComposite(App->Paint, Offset.x, Offset.y, App->WallpaperManager.Image, rgb(33, 33, 33));
+    PaintPresent(App->Paint, Hdc);
+    ReleaseDC(App->Hwnd, Hdc);
+  };
+};
+
+void
+AppOnResize(app* App, i32 Width, i32 Height)
+{
+  if (App)
+  {
+    PaintResize(&App->Paint, Width, Height);
+  };
+};
+
+void
+AppOnPaint(app* App, HDC Hdc)
+{
+  if (!App) return;
+  
+  POINT Offset = WindowGetOffset(App->Hwnd);
+  PaintClear(App->Paint, rgba(0, 0, 0, 0.75));
+  PaintCenteredText(App->Paint, L"This is an example of content", rgb(200, 200, 200));
+
+  PaintComposite(App->Paint, Offset.x, Offset.y, App->WallpaperManager.Image, rgb(33, 33, 33));
+  PaintPresent(App->Paint, Hdc);
+};
+
+void
+AppOnEffectLoaded(app* App)
+{
+  if (App)
+  {
+    WallpapeManagerOnFinish(&App->WallpaperManager);
+    InvalidateRect(App->Hwnd, 0, 0);
+  };
+};
+
+void
+AppOnWallpaperChanged(app* App)
+{
+  if (App)
+  {
+    WallpaperManagerReloadAll(&App->WallpaperManager);
+  };
+};
+
+void
+AppOnWorkAreaChanged(app* App)
+{
+  if (App)
+  {
+    WallpaperManagerResizeImage(&App->WallpaperManager);
+  };
+};
+
+
+#define STB_IMAGE_IMPLEMENTATION
+#include "deps/stb_image.h"
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "kernel32.lib")
+#pragma comment(lib, "dwmapi.lib")
