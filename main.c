@@ -155,6 +155,7 @@ WindowMake(const char* Title, i32 Width, i32 Height)
   Wc.hInstance = ModuleHandle;
   Wc.hCursor = LoadCursorA(0, (char*)IDC_ARROW);
   Wc.style = CS_HREDRAW | CS_VREDRAW;
+  Wc.hIcon = LoadIconA(ModuleHandle, MAKEINTRESOURCEA(101));
   RegisterClassExW(&Wc);
 
   RECT Client = {0, 0, Width, Height};
