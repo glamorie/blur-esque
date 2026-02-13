@@ -1485,7 +1485,7 @@ AppOnPaint(app* App, HDC Hdc)
   if (!App) return;
   
   POINT Offset = WindowGetOffset(App->Hwnd);
-  PaintClear(App->Paint, rgba(0, 0, 0, 0.84));
+  PaintClear(App->Paint, rgba(33, 33, 33, 0.84));
   PaintExampleContent(App->Paint);
 
   PaintComposite(App->Paint, Offset.x, Offset.y, App->WallpaperManager.Image, rgb(33, 33, 33));
