@@ -5,6 +5,6 @@ if not exist build\blur-esque.exe (
 )
 
 if exist build\blur-esque.exe (
-  build\blur-esque.exe
+  start build\blur-esque.exe
 )
 popd
